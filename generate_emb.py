@@ -47,7 +47,7 @@ def profile_value_to_text(value: Any) -> str:
     return str(value)
 
 
-def read_profile_records(input_path: str, id_key: str) -> Tuple[List[int], List[str]]:
+def read_profile_records(input_path: str, id_key: str, profile_field: str) -> Tuple[List[int], List[str]]:
     """读取 profile JSONL，并构造每个 user/item 的 embedding 输入文本。"""
     ids: List[int] = []
     texts: List[str] = []
@@ -63,12 +63,15 @@ def read_profile_records(input_path: str, id_key: str) -> Tuple[List[int], List[
                     f"Available keys: {list(obj.keys())}"
                 )
             row_id = int(obj[id_key])
-            if "summarization" not in obj:
+            field = profile_field
+            if field == "auto":
+                field = "profile" if "profile" in obj else "summarization"
+            if field not in obj:
                 raise KeyError(
-                    f"Missing 'summarization' at line {line_no} in {input_path}. "
+                    f"Missing profile field '{field}' at line {line_no} in {input_path}. "
                     f"Available keys: {list(obj.keys())}"
                 )
-            text = profile_value_to_text(obj["summarization"])
+            text = profile_value_to_text(obj[field])
             if not text:
                 raise ValueError(f"Empty profile text at line {line_no} in {input_path}")
             ids.append(row_id)
@@ -173,8 +176,13 @@ def main() -> None:
         action="store_true",
         help="L2-normalize embeddings.",
     )
+    parser.add_argument(
+        "--profile-field",
+        default="auto",
+        help="Profile field to embed. Default 'auto' uses profile when present, otherwise summarization.",
+    )
     args = parser.parse_args()
-    ids, texts = read_profile_records(input_path=args.input, id_key=args.id_key)
+    ids, texts = read_profile_records(input_path=args.input, id_key=args.id_key, profile_field=args.profile_field)
     if not texts:
         raise ValueError(f"No texts found in {args.input}")
     print(Colors.GREEN + "Encoding Semantic Representations with Ollama" + Colors.END)

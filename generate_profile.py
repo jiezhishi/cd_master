@@ -123,7 +123,7 @@ def extract_first_json_object(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def canonical_json_response(text: str) -> str:
+def canonical_json_response(text: str, response_mode: str = "text") -> str:
     """把模型输出统一整理成标准 JSON 字符串"""
     obj = extract_first_json_object(text)
     if obj is None:
@@ -132,6 +132,9 @@ def canonical_json_response(text: str) -> str:
             "reasoning": "The model output was not valid JSON; the raw text was preserved."
         }
         return json.dumps(fallback, ensure_ascii=False)
+
+    if response_mode == "structured":
+        return json.dumps(obj, ensure_ascii=False)
 
     out = {
         "summarization": str(obj.get("summarization", "")),
@@ -186,13 +189,25 @@ def repair_json_if_needed(
     timeout: int,
     max_retries: int,
     sleep_seconds: float,
+    response_mode: str,
 ) -> str:
     obj = extract_first_json_object(text)
+    if response_mode == "structured" and obj is not None:
+        return canonical_json_response(text, response_mode=response_mode)
     if obj is not None and ("summarization" in obj or "reasoning" in obj):
-        return canonical_json_response(text)
+        return canonical_json_response(text, response_mode=response_mode)
 
     repair_system = "You are a strict JSON repair tool. Return only valid JSON."
-    repair_user = f"""
+    if response_mode == "structured":
+        repair_user = f"""
+Convert the following text into exactly one valid JSON object. Preserve the
+original structured fields whenever possible. Do not output markdown or extra text.
+
+Text:
+{text}
+""".strip()
+    else:
+        repair_user = f"""
 Convert the following text into exactly one valid JSON object with string fields
 "summarization" and "reasoning". Do not output markdown or extra text.
 
@@ -210,7 +225,7 @@ Text:
                 timeout=timeout,
                 temperature=0.0,
             )
-            return canonical_json_response(repaired)
+            return canonical_json_response(repaired, response_mode=response_mode)
         except Exception as e:
             last_err = e
             print(f"[WARN] JSON repair attempt {attempt}/{max_retries} failed: {e}", file=sys.stderr)
@@ -237,6 +252,12 @@ def main():
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--num-predict", type=int, default=1024)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--response-mode",
+        choices=["text", "structured"],
+        default="text",
+        help="Use 'structured' for arbitrary JSON profiles instead of summarization/reasoning profiles.",
+    )
     args = parser.parse_args()
 
     system_prompt = read_text(args.system_prompt)
@@ -286,6 +307,7 @@ def main():
                         timeout=args.timeout,
                         max_retries=args.max_retries,
                         sleep_seconds=args.sleep_seconds,
+                        response_mode=args.response_mode,
                     )
                     break
                 except Exception as e:
@@ -301,6 +323,8 @@ def main():
 
             out_obj = dict(record)
             out_obj["summarization"] = response_text
+            if args.response_mode == "structured":
+                out_obj["profile"] = json.loads(response_text)
             if key[0] == "_record_index" and "_record_index" not in out_obj:
                 out_obj["_record_index"] = idx
 

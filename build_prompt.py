@@ -64,6 +64,42 @@ def ensure_parent_dir(path):
         os.makedirs(parent, exist_ok=True)
 
 
+def normalize_profile_value(value):
+    """把 profile/summarization 字段整理成可放回 prompt 的 JSON 值。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ""
+        try:
+            return json.loads(text)
+        except Exception:
+            return text
+    return clean_json_value(value)
+
+
+def load_first_pass_profiles(path, id_key):
+    """读取第一次 LLM profile，供第二轮 prompt 使用。"""
+    profiles = {}
+    if not path:
+        return profiles
+    with open(path, "r", encoding="utf-8") as f:
+        for line_no, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if id_key not in obj:
+                raise KeyError(f"Missing {id_key} at {path}:{line_no}")
+            if "profile" in obj:
+                profile = normalize_profile_value(obj["profile"])
+            elif "summarization" in obj:
+                profile = normalize_profile_value(obj["summarization"])
+            else:
+                raise KeyError(f"Missing profile/summarization at {path}:{line_no}")
+            profiles[int(obj[id_key])] = profile
+    return profiles
+
+
 def safe_parse_knowledge(x):
     """安全解析 item.csv 里的 knowledge_code 字段"""
     if pd.isna(x):
@@ -208,8 +244,9 @@ def select_user_history(records):
     return ordered[-MAX_USER_HISTORY:]
 
 
-def build_user_prompts(df_train, item_meta, out_path):
+def build_user_prompts(df_train, item_meta, out_path, first_pass_profiles=None):
     """构造学生画像 prompts"""
+    first_pass_profiles = first_pass_profiles or {}
     user_records = defaultdict(list)
     for _, row in df_train.iterrows():
         user_id = int(row["user_id"])
@@ -231,12 +268,19 @@ def build_user_prompts(df_train, item_meta, out_path):
                     "strategy": "full-history statistics + recent/wrong/correct representative samples",
                 },
             }
+            if user_id in first_pass_profiles:
+                payload["first_pass_profile"] = first_pass_profiles[user_id]
+                payload["second_pass_instruction"] = (
+                    "Use first_pass_profile as a prior profile to check and refine. "
+                    "Do not blindly copy it; raw statistics and representative_history are authoritative."
+                )
             prompt = "STUDENT LEARNING DATA:\n" + json.dumps(payload, ensure_ascii=False, separators=JSON_SEPARATORS)
             f.write(json.dumps({"user_id": user_id, "prompt": prompt}, ensure_ascii=False, separators=JSON_SEPARATORS) + "\n")
 
 
-def build_item_prompts(df_train, item_meta, out_path):
+def build_item_prompts(df_train, item_meta, out_path, first_pass_profiles=None):
     """构造题目画像 prompts。"""
+    first_pass_profiles = first_pass_profiles or {}
     item_records = defaultdict(list)
     user_total = Counter()
     user_correct = Counter()
@@ -282,6 +326,12 @@ def build_item_prompts(df_train, item_meta, out_path):
                     "avg_history_correct_rate_of_wrong_students": avg_user_rate(wrong_users),
                 },
             }
+            if item_id in first_pass_profiles:
+                payload["first_pass_profile"] = first_pass_profiles[item_id]
+                payload["second_pass_instruction"] = (
+                    "Use first_pass_profile as a prior profile to check and refine. "
+                    "Do not blindly copy it; exercise content and response_statistics are authoritative."
+                )
 
             # 默认不加入具体学生列表。如果 MAX_ITEM_HISTORY_EXAMPLES > 0，则额外保留少量样本反馈。
             if MAX_ITEM_HISTORY_EXAMPLES > 0:
@@ -295,6 +345,8 @@ def main():
     parser.add_argument("--dataset-dir", type=str, required=True)
     parser.add_argument("--user-output", type=str, required=True)
     parser.add_argument("--item-output", type=str, required=True)
+    parser.add_argument("--user-first-pass-profile", type=str, default=None)
+    parser.add_argument("--item-first-pass-profile", type=str, default=None)
     args = parser.parse_args()
 
     train_path = os.path.join(args.dataset_dir, "train.csv")
@@ -310,8 +362,10 @@ def main():
     df_item = pd.read_csv(item_path)
 
     item_meta = load_item_meta(df_item)
-    build_user_prompts(df_train, item_meta, args.user_output)
-    build_item_prompts(df_train, item_meta, args.item_output)
+    user_first_pass_profiles = load_first_pass_profiles(args.user_first_pass_profile, "user_id")
+    item_first_pass_profiles = load_first_pass_profiles(args.item_first_pass_profile, "item_id")
+    build_user_prompts(df_train, item_meta, args.user_output, first_pass_profiles=user_first_pass_profiles)
+    build_item_prompts(df_train, item_meta, args.item_output, first_pass_profiles=item_first_pass_profiles)
 
     print("done")
     print("dataset dir ->", args.dataset_dir)
@@ -324,6 +378,8 @@ def main():
     print("MAX_USER_WRONG ->", MAX_USER_WRONG)
     print("MAX_USER_CORRECT ->", MAX_USER_CORRECT)
     print("MAX_RECENT ->", MAX_RECENT)
+    print("user first pass profiles ->", len(user_first_pass_profiles))
+    print("item first pass profiles ->", len(item_first_pass_profiles))
 
 
 if __name__ == "__main__":
