@@ -38,9 +38,16 @@ ITEM_EMB_PASS2="${DATASET_DIR}/item_emb_struct_pass2${RUN_SUFFIX}.pkl"
 
 OLLAMA_PID=""
 OLLAMA_LOG="${DATASET_DIR}/ollama_structured_profiles${RUN_SUFFIX}.log"
+TOTAL_STEPS=8
+CURRENT_STEP=0
 
 log() {
   printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"
+}
+
+step() {
+  CURRENT_STEP=$((CURRENT_STEP + 1))
+  log "[${CURRENT_STEP}/${TOTAL_STEPS}] $*"
 }
 
 die() {
@@ -58,6 +65,14 @@ trap cleanup EXIT
 
 check_file() {
   [[ -f "$1" ]] || die "Missing required file: $1"
+}
+
+line_count() {
+  if [[ -f "$1" ]]; then
+    wc -l < "$1" | tr -d ' '
+  else
+    printf '0'
+  fi
 }
 
 wait_for_ollama() {
@@ -111,8 +126,17 @@ run_generate_profile() {
   local prompts="$2"
   local output="$3"
   local label="$4"
+  local total_records
+  local existing_records
+
+  total_records="$(line_count "${prompts}")"
+  existing_records="$(line_count "${output}")"
+  if [[ -n "${SMOKE_LIMIT}" && "${total_records}" -gt "${SMOKE_LIMIT}" ]]; then
+    total_records="${SMOKE_LIMIT}"
+  fi
 
   log "Generating ${label}: ${output}"
+  log "Progress target: ${existing_records}/${total_records} records already in output"
   conda run -n "${CONDA_ENV}" python generate_profile.py \
     --system-prompt "${system_prompt}" \
     --prompts "${prompts}" \
@@ -145,25 +169,27 @@ ensure_ollama
 check_ollama_model "${CHAT_MODEL}"
 check_ollama_model "${EMB_MODEL}"
 
-log "Building first-pass prompts"
+step "Build first-pass prompts for users and items"
 conda run -n "${CONDA_ENV}" python build_prompt.py \
   --dataset-dir "${DATASET_DIR}" \
   --user-output "${USER_PROMPTS_PASS1}" \
   --item-output "${ITEM_PROMPTS_PASS1}"
 
+step "Generate first-pass user profiles"
 run_generate_profile \
   "prompts/user_struct_system_prompt.txt" \
   "${USER_PROMPTS_PASS1}" \
   "${USER_PROFILES_PASS1}" \
   "first-pass user profiles"
 
+step "Generate first-pass item profiles"
 run_generate_profile \
   "prompts/exer_struct_system_prompt.txt" \
   "${ITEM_PROMPTS_PASS1}" \
   "${ITEM_PROFILES_PASS1}" \
   "first-pass item profiles"
 
-log "Building second-pass prompts with first-pass profiles"
+step "Build second-pass prompts with first-pass profiles"
 conda run -n "${CONDA_ENV}" python build_prompt.py \
   --dataset-dir "${DATASET_DIR}" \
   --user-output "${USER_PROMPTS_PASS2}" \
@@ -171,12 +197,14 @@ conda run -n "${CONDA_ENV}" python build_prompt.py \
   --user-first-pass-profile "${USER_PROFILES_PASS1}" \
   --item-first-pass-profile "${ITEM_PROFILES_PASS1}"
 
+step "Generate second-pass user profiles"
 run_generate_profile \
   "prompts/user_struct_system_prompt.txt" \
   "${USER_PROMPTS_PASS2}" \
   "${USER_PROFILES_PASS2}" \
   "second-pass user profiles"
 
+step "Generate second-pass item profiles"
 run_generate_profile \
   "prompts/exer_struct_system_prompt.txt" \
   "${ITEM_PROMPTS_PASS2}" \
@@ -189,7 +217,7 @@ ITEM_N="$(python -c "import json;print(json.load(open('${DATASET_DIR}/info.json'
 log "USER_N=${USER_N}"
 log "ITEM_N=${ITEM_N}"
 
-log "Generating second-pass user embeddings"
+step "Generate second-pass user embeddings"
 conda run -n "${CONDA_ENV}" python generate_emb.py \
   --input "${USER_PROFILES_PASS2}" \
   --output "${USER_EMB_PASS2}" \
@@ -201,7 +229,7 @@ conda run -n "${CONDA_ENV}" python generate_emb.py \
   --normalize \
   --timeout "${TIMEOUT}"
 
-log "Generating second-pass item embeddings"
+step "Generate second-pass item embeddings"
 conda run -n "${CONDA_ENV}" python generate_emb.py \
   --input "${ITEM_PROFILES_PASS2}" \
   --output "${ITEM_EMB_PASS2}" \

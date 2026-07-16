@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import requests
+from tqdm import tqdm
 
 
 class Colors:
@@ -194,7 +195,7 @@ def main() -> None:
     print("---------------------------------------------------")
     all_embeddings: List[np.ndarray] = []
     total = len(texts)
-    for start in range(0, total, args.batch_size):
+    for start in tqdm(range(0, total, args.batch_size), desc=f"Embedding {args.id_key}"):
         end = min(start + args.batch_size, total)
         batch_emb = embed_batch_ollama(
             base_url=args.base_url,
@@ -203,7 +204,6 @@ def main() -> None:
             timeout=args.timeout,
         )
         all_embeddings.append(batch_emb)
-        print(f"Processed {end}/{total}")
     embeddings = np.concatenate(all_embeddings, axis=0).astype(np.float32)
     if args.normalize:
         embeddings = normalize_embeddings(embeddings).astype(np.float32)
