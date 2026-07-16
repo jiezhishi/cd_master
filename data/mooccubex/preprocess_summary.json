@@ -1,0 +1,155 @@
+{
+  "configuration": {
+    "src": "/home/exp1/szj/MOOCCubeX",
+    "out": "/home/exp1/szj/data/mooccubex_electronics_final",
+    "field": "电子科学与技术",
+    "field_match": "exact",
+    "kc_mode": "exercise",
+    "language": null,
+    "min_user_logs": 20,
+    "min_item_logs": 5,
+    "max_user_logs": 45,
+    "user_cap_policy": "uniform temporal buckets",
+    "valid_ratio": 0.1,
+    "test_ratio": 0.1,
+    "max_logs": null,
+    "max_kept_logs": null,
+    "drop_image_items": true,
+    "duplicate_policy": "latest submit_time",
+    "split_policy": "per-student chronological",
+    "cold_start_filter": true,
+    "id_mapping": "train-only contiguous IDs",
+    "timestamp_output": "Unix seconds",
+    "concept_problem_used": false
+  },
+  "selected_course_count": 13,
+  "selected_exercise_count": 362,
+  "problem_stats": {
+    "raw_rows": 2454422,
+    "outside_target": 2452602,
+    "kept_rows": 1820
+  },
+  "interaction_stats": {
+    "raw_logs": 133384333,
+    "outside_or_unmatched_problem": 133280039,
+    "kept_logs": 104292,
+    "malformed_json": 2,
+    "dedup_logs": 104292,
+    "dedup_users": 1696,
+    "dedup_items": 701,
+    "elapsed_seconds": 256
+  },
+  "frequency_filter_history": {
+    "before_user_cap": [
+      {
+        "iteration": 1,
+        "before_rows": 104292,
+        "before_users": 1696,
+        "before_items": 701,
+        "after_rows": 97520,
+        "after_users": 755,
+        "after_items": 696
+      },
+      {
+        "iteration": 2,
+        "before_rows": 97520,
+        "before_users": 755,
+        "before_items": 696,
+        "after_rows": 97520,
+        "after_users": 755,
+        "after_items": 696
+      }
+    ],
+    "after_user_cap": [
+      {
+        "iteration": 1,
+        "before_rows": 30043,
+        "before_users": 755,
+        "before_items": 692,
+        "after_rows": 29750,
+        "after_users": 755,
+        "after_items": 575
+      },
+      {
+        "iteration": 2,
+        "before_rows": 29750,
+        "before_users": 755,
+        "before_items": 575,
+        "after_rows": 29590,
+        "after_users": 750,
+        "after_items": 556
+      },
+      {
+        "iteration": 3,
+        "before_rows": 29590,
+        "before_users": 750,
+        "before_items": 556,
+        "after_rows": 29551,
+        "after_users": 749,
+        "after_items": 551
+      },
+      {
+        "iteration": 4,
+        "before_rows": 29551,
+        "before_users": 749,
+        "before_items": 551,
+        "after_rows": 29551,
+        "after_users": 749,
+        "after_items": 551
+      }
+    ]
+  },
+  "user_history_cap_stats": {
+    "enabled": 1,
+    "max_user_logs": 45,
+    "before_rows": 97520,
+    "after_rows": 30043,
+    "before_users": 755,
+    "after_users": 755,
+    "before_items": 696,
+    "after_items": 692,
+    "removed_rows": 67477
+  },
+  "cold_start_stats": {
+    "before_counts": {
+      "test": 3134,
+      "train": 23283,
+      "valid": 3134
+    },
+    "after_counts": {
+      "test": 3092,
+      "train": 23283,
+      "valid": 3123
+    },
+    "removed_rows": 53
+  },
+  "split_stats": {
+    "train": {
+      "rows": 23283,
+      "users": 749,
+      "items": 544,
+      "score_0": 7092,
+      "score_1": 16191
+    },
+    "valid": {
+      "rows": 3123,
+      "users": 748,
+      "items": 504,
+      "score_0": 1083,
+      "score_1": 2040
+    },
+    "test": {
+      "rows": 3092,
+      "users": 749,
+      "items": 512,
+      "score_0": 1137,
+      "score_1": 1955
+    }
+  },
+  "student_cnt": 749,
+  "problem_cnt": 544,
+  "knowledge_cnt": 85,
+  "interactions": 29498,
+  "observed_density_percent": 7.2395547003848275,
+  "sqlite_work_db": "/home/exp1/szj/data/mooccubex_electronics_final/preprocess_work.sqlite"
+}

@@ -1,0 +1,53 @@
+{
+  "fixed_strategy": {
+    "implementation": "sqlite_low_memory_full",
+    "source_pool": "train_valid_sequences_quelevel only",
+    "min_user_logs": 201,
+    "duplicate_policy": "last/latest interaction",
+    "split_by_time": true,
+    "valid_ratio": 0.1,
+    "test_ratio": 0.1,
+    "drop_image_items": true,
+    "include_analysis_in_content": false,
+    "use_text_kc": false,
+    "filter_cold_start": true,
+    "max_user_logs": null
+  },
+  "src": ".",
+  "out": "./data/xes3g5m_trainvalid",
+  "sqlite_db": "./data/xes3g5m_trainvalid/preprocess_work.sqlite",
+  "parse_stats": {
+    "raw_positions": 6193000,
+    "valid_after_quality": 2862186,
+    "skipped_quality": 1584188,
+    "dedup_pairs": 2726386
+  },
+  "split_stats": {
+    "train": {
+      "rows": 1053529,
+      "users": 5239,
+      "items": 3775,
+      "score_0": 185441,
+      "score_1": 868088
+    },
+    "valid": {
+      "rows": 127197,
+      "users": 5238,
+      "items": 1680,
+      "score_0": 21581,
+      "score_1": 105616
+    },
+    "test": {
+      "rows": 61752,
+      "users": 5081,
+      "items": 1343,
+      "score_0": 9912,
+      "score_1": 51840
+    }
+  },
+  "student_cnt": 5239,
+  "problem_cnt": 3775,
+  "item_rows": 3775,
+  "knowledge_cnt": 577,
+  "interactions": 1242478
+}
