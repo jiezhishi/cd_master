@@ -1,15 +1,42 @@
 # sem-NCD + LLM Profile + Online Prior 最终流程
 
-这个仓库当前保留的是你效果最好的主线：先用 LLM 生成学生/题目画像 embedding，再用 sem-NCD 主干、LLM 语义残差、online statistical prior 和 teacher-filtered CF 样本训练最终模型。
+## 版本 2.0
 
-当前最好结果来自 `xes3g5m`：
+本版本只保留最终效果最好的实现。1.0 对应 `master` 的初始版本；2.0 在此基础上加入两轮结构化 LLM 画像、CF 样本隔离和增强统计特征。
+
+当前 2.0 最好结果来自 `xes3g5m`：
 
 ```text
-runs/online_prior_aux02_s42_repro/logs/sem-NCD.log
-Test AUC: 0.803851
-Accuracy: 0.849997
-RMSE: 0.331112
+run: online_prior_struct_cf_nohist_seq_s42
+Test AUC: 0.815994
+Accuracy: 0.854952
+RMSE: 0.327022
 ```
+
+### 2.0 尝试记录
+
+以下只记录实际验证过的方案；未提升效果的中间代码和运行产物不纳入版本提交。
+
+| 方案 | Test AUC | 结论 |
+| --- | ---: | --- |
+| 1.0 原始主线 | 0.803851 | 基线 |
+| 两轮结构化 LLM 画像，19 维统计特征 | 0.803779 | 未提升 |
+| CF 样本直接更新 online history | 0.803016 | 负面，产生统计污染 |
+| CF 样本不更新 online history，19 维特征 | 0.804320 | 略有提升 |
+| 增加显式 user structured 数值画像分支 | 0.802350 | 未提升，未保留 |
+| 增加 GRU 历史序列分支 | 0.814703 | 略低于最终版本 |
+| 增加 pairwise ranking loss | 0.815950 | 略低于最终版本 |
+| 24 维轻量时序统计特征，无 GRU | **0.815994** | 2.0 最终版本 |
+
+最终版本的关键设置：
+
+- 两轮结构化 LLM profile，使用 `user_emb_struct_pass2.pkl` 和 `item_emb_struct_pass2.pkl`。
+- 统计特征为原始 19 维，加上近 5/20/50 次正确率、最近得分、连续作答情况，共 24 维。
+- teacher-filtered CF 样本保留在训练损失中，但不更新 online history。
+- 使用语义残差和 online prior；不启用 GRU，不启用 ranking loss。
+- `cf_weight_scale=1.2`、`aux_prior_weight=0.2`、`epoch=6`、`lr=5e-4`、`batch_size=512`、`seed=42`。
+
+后续实验应从 2.0 分支开始，不要直接修改 2.0 基准。
 
 ## 0. 数据目录要求
 

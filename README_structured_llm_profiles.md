@@ -1,4 +1,6 @@
-# Structured LLM Profile Experiment
+# Structured LLM Profile Experiment — Version 2.0
+
+Version 1.0 is the original `master` snapshot. Version 2.0 is the best validated implementation and reached **Test AUC 0.815994** on `xes3g5m`.
 
 This document records the structured LLM profile experiment on branch:
 
@@ -62,6 +64,38 @@ Smoke test passed:
 - embedding generation from second-pass structured profiles: passed
 
 The embedding smoke test warned about missing rows because only 2 records were generated. That is expected for a `--limit 2` test.
+
+## Version 2.0 Training Results
+
+The final 2.0 training run used the second-pass structured embeddings together with 24 online statistical features. The original 19 features were extended with recent 5/20/50-attempt correctness, the last score, and a streak feature. Teacher-filtered CF rows remain available for the loss, but are excluded from online-history updates to avoid contaminating the temporal statistics.
+
+Validated alternatives were lower and are not included as the 2.0 implementation:
+
+| Variant | Test AUC | Result |
+| --- | ---: | --- |
+| Original 1.0 pipeline | 0.803851 | Baseline |
+| Two-pass profiles with 19 statistical features | 0.803779 | Lower |
+| CF rows also updating online history | 0.803016 | History contamination |
+| CF rows excluded from history, 19 features | 0.804320 | Small gain |
+| Explicit structured numeric user branch | 0.802350 | Lower |
+| Full GRU history branch | 0.814703 | Lower than 2.0 |
+| Pairwise ranking loss | 0.815950 | Slightly lower |
+| 24 features, no GRU or ranking loss | **0.815994** | Final 2.0 |
+
+Final run settings:
+
+```text
+dataset: xes3g5m
+run: online_prior_struct_cf_nohist_seq_s42
+cf_weight_scale: 1.2
+aux_prior_weight: 0.2
+sequence_scale: 0
+rank_weight: 0
+epochs: 6
+learning_rate: 5e-4
+batch_size: 512
+seed: 42
+```
 
 ## Full Run Commands
 

@@ -16,7 +16,7 @@ from stat_features import (
     build_train_stat_context,
     make_online_stat_features,
 )
-from utils import Logger, transform
+from utils import Logger, build_history_sequence, transform
 
 logger = Logger()
 
@@ -144,6 +144,12 @@ def main():
     parser.add_argument("--item-struct-file", default=None, type=str)
     parser.add_argument("--item-struct-scale", default=0.05, type=float)
     parser.add_argument("--aux-item-struct-weight", default=0.0, type=float)
+    parser.add_argument("--user-struct-file", default=None, type=str)
+    parser.add_argument("--user-struct-scale", default=0.05, type=float)
+    parser.add_argument("--aux-user-struct-weight", default=0.0, type=float)
+    parser.add_argument("--rank-weight", default=0.0, type=float)
+    parser.add_argument("--history-length", default=20, type=int)
+    parser.add_argument("--sequence-scale", default=0.0, type=float)
     parser.add_argument("--semantic-aux-logit-scale", default=3.0, type=float)
     parser.add_argument("--eval-threshold", default=0.5, type=float)
     parser.add_argument("--weight-decay", default=0.0, type=float)
@@ -225,12 +231,21 @@ def main():
     )
     if "is_cf" in train_data.columns and int((train_data["is_cf"].fillna(0).astype(float) > 0.5).sum()) > 0:
         log(
-            "stat_prior_online warning: train has CF rows; online features for train are "
-            "computed on all rows to keep row alignment."
+            "stat_prior_online: train has CF rows; CF rows receive features but do not "
+            "update the online history."
         )
     train_prior = float((train_data["score"].astype(float) >= 0.5).mean()) if len(train_data) else 0.5
     empty_ctx = build_empty_stat_context(train_prior, knowledge_n, smoothing=args.stat_smoothing)
-    train_extra_features = make_online_stat_features(train_data, item2knowledge, empty_ctx, update=True)
+    train_update_mask = None
+    if "is_cf" in train_data.columns:
+        train_update_mask = train_data["is_cf"].fillna(0).astype(float).to_numpy() < 0.5
+    train_extra_features = make_online_stat_features(
+        train_data,
+        item2knowledge,
+        empty_ctx,
+        update=True,
+        update_mask=train_update_mask,
+    )
     valid_extra_features = make_online_stat_features(valid_data, item2knowledge, stat_ctx, update=True)
     test_extra_features = make_online_stat_features(test_data, item2knowledge, stat_ctx, update=True)
     prior_feature_dim = int(train_extra_features.shape[1])
@@ -238,6 +253,17 @@ def main():
         f"online stat prior enabled: feature_dim={prior_feature_dim}, "
         f"scale={args.stat_prior_scale}, smoothing={args.stat_smoothing}"
     )
+
+    train_history_sequence, train_history = build_history_sequence(
+        train_data, args.history_length, item_n
+    )
+    valid_history_sequence, _ = build_history_sequence(
+        valid_data, args.history_length, item_n, initial_history=train_history
+    )
+    test_history_sequence, _ = build_history_sequence(
+        test_data, args.history_length, item_n, initial_history=train_history
+    )
+    log(f"history sequence enabled: length={args.history_length}, scale={args.sequence_scale}")
 
     train_set = transform(
         train_data["user_id"],
@@ -250,6 +276,7 @@ def main():
         pin_memory=pin_memory,
         sample_weight=train_sample_weight,
         extra_features=train_extra_features,
+        history_sequence=train_history_sequence,
     )
     valid_set = transform(
         valid_data["user_id"],
@@ -261,6 +288,7 @@ def main():
         shuffle=False,
         pin_memory=pin_memory,
         extra_features=valid_extra_features,
+        history_sequence=valid_history_sequence,
     )
     test_set = transform(
         test_data["user_id"],
@@ -272,6 +300,7 @@ def main():
         shuffle=False,
         pin_memory=pin_memory,
         extra_features=test_extra_features,
+        history_sequence=test_history_sequence,
     )
     log("transform datasets done. train shuffle=True, valid/test shuffle=False")
 
@@ -288,10 +317,23 @@ def main():
         )
     else:
         log("item_struct enabled: False")
+    user_struct_features = None
+    if args.user_struct_file:
+        user_struct_path = os.path.join(dir_path, args.user_struct_file)
+        user_struct_features = check_feature_matrix(
+            "user_struct_features", load_pickle_or_npy(user_struct_path), user_n
+        )
+        log(
+            f"user_struct enabled: file={args.user_struct_file}, shape={user_struct_features.shape}, "
+            f"scale={args.user_struct_scale}, aux_user_struct_weight={args.aux_user_struct_weight}"
+        )
+    else:
+        log("user_struct enabled: False")
     log(
         f"model params: semantic_hidden_dim={args.semantic_hidden_dim}, semantic_scale={args.semantic_scale}, "
         f"semantic_dropout={args.semantic_dropout}, stat_prior_scale={args.stat_prior_scale}, "
-        f"aux_prior_weight={args.aux_prior_weight}, aux_item_struct_weight={args.aux_item_struct_weight}"
+        f"aux_prior_weight={args.aux_prior_weight}, aux_item_struct_weight={args.aux_item_struct_weight}, "
+        f"aux_user_struct_weight={args.aux_user_struct_weight}"
     )
 
     cdm = NCDSem(
@@ -311,6 +353,10 @@ def main():
         semantic_aux_logit_scale=args.semantic_aux_logit_scale,
         item_struct_features=item_struct_features,
         item_struct_scale=args.item_struct_scale,
+        user_struct_features=user_struct_features,
+        user_struct_scale=args.user_struct_scale,
+        history_length=args.history_length,
+        sequence_scale=args.sequence_scale,
     )
 
     if args.eval_only:
@@ -332,6 +378,8 @@ def main():
             aux_sem_weight=args.aux_sem_weight,
             aux_prior_weight=args.aux_prior_weight,
             aux_item_struct_weight=args.aux_item_struct_weight,
+            aux_user_struct_weight=args.aux_user_struct_weight,
+            rank_weight=args.rank_weight,
         )
 
     cdm.load(load_model, map_location=device)

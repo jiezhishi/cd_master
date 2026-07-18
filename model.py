@@ -20,6 +20,20 @@ def weighted_bce_loss(pred, target, instance_weight=None):
     return (loss * weight).sum() / weight.sum().clamp_min(1e-8)
 
 
+def pairwise_rank_loss(logits, target):
+    """Within-batch pairwise logistic loss for positive-vs-negative ranking."""
+    pos = logits[target >= 0.5]
+    neg = logits[target < 0.5]
+    if pos.numel() == 0 or neg.numel() == 0:
+        return logits.new_zeros(())
+    # Use all pairs only for moderate batches; random subsampling avoids O(B^2) memory.
+    max_pairs = 8192
+    if pos.numel() * neg.numel() > max_pairs:
+        pos = pos[torch.randint(pos.numel(), (max_pairs,), device=logits.device)]
+        neg = neg[torch.randint(neg.numel(), (max_pairs,), device=logits.device)]
+    return F.softplus(-(pos[:, None] - neg[None, :])).mean()
+
+
 def safe_auc(y_true, y_pred):
     y_true_bin = np.asarray(y_true) >= 0.5
     if len(np.unique(y_true_bin)) < 2:
@@ -86,6 +100,10 @@ class NCDNetSem(nn.Module):
         semantic_aux_logit_scale=3.0,
         item_struct_features=None,
         item_struct_scale=0.05,
+        user_struct_features=None,
+        user_struct_scale=0.05,
+        history_length=20,
+        sequence_scale=0.05,
     ):
         super().__init__()
         self.core = NCDCore(knowledge_n, exer_n, student_n)
@@ -96,6 +114,9 @@ class NCDNetSem(nn.Module):
         self.prior_scale = float(prior_scale)
         self.semantic_aux_logit_scale = float(semantic_aux_logit_scale)
         self.item_struct_scale = float(item_struct_scale)
+        self.user_struct_scale = float(user_struct_scale)
+        self.sequence_scale = float(sequence_scale)
+        self.item_n_with_padding = int(exer_n)
 
         self.register_buffer("usrprf_embeds", torch.tensor(usr_emb, dtype=torch.float32))
         self.register_buffer("itmprf_embeds", torch.tensor(itm_emb, dtype=torch.float32))
@@ -105,10 +126,25 @@ class NCDNetSem(nn.Module):
         else:
             self.item_struct_features = None
             item_struct_dim = 0
-
+        if user_struct_features is not None:
+            self.register_buffer("user_struct_features", torch.tensor(user_struct_features, dtype=torch.float32))
+            user_struct_dim = self.user_struct_features.shape[1]
+        else:
+            self.user_struct_features = None
+            user_struct_dim = 0
         user_sem_dim = self.usrprf_embeds.shape[1]
         item_sem_dim = self.itmprf_embeds.shape[1]
         h = int(semantic_hidden_dim)
+
+        self.history_item_emb = nn.Embedding(int(exer_n) + 1, 32)
+        self.history_score_proj = nn.Linear(1, 32)
+        self.history_gru = nn.GRU(64, 64, batch_first=True)
+        self.sequence_head = nn.Sequential(
+            nn.Linear(64 + self.knowledge_dim, max(64, h // 2)),
+            nn.ReLU(),
+            nn.Dropout(semantic_dropout),
+            nn.Linear(max(64, h // 2), 1),
+        )
 
         self.user_sem_proj = nn.Sequential(
             nn.Linear(user_sem_dim, h),
@@ -162,6 +198,18 @@ class NCDNetSem(nn.Module):
             )
         else:
             self.item_struct_proj = None
+        if user_struct_dim > 0:
+            self.user_struct_proj = nn.Sequential(
+                nn.Linear(user_struct_dim + self.knowledge_dim, max(64, h // 2)),
+                nn.ReLU(),
+                nn.Dropout(semantic_dropout),
+                nn.Linear(max(64, h // 2), 32),
+                nn.ReLU(),
+                nn.Dropout(semantic_dropout),
+                nn.Linear(32, 1),
+            )
+        else:
+            self.user_struct_proj = None
 
         self.reset_semantic_parameters()
 
@@ -186,16 +234,27 @@ class NCDNetSem(nn.Module):
             nn.init.zeros_(last.weight)
             nn.init.zeros_(last.bias)
 
-        if self.item_struct_proj is not None:
-            for m in self.item_struct_proj.modules():
+        for struct_module in [self.item_struct_proj, self.user_struct_proj]:
+            if struct_module is None:
+                continue
+            for m in struct_module.modules():
                 if isinstance(m, nn.Linear):
                     nn.init.xavier_uniform_(m.weight)
                     nn.init.zeros_(m.bias)
-            last = self.item_struct_proj[-1]
+            last = struct_module[-1]
             nn.init.zeros_(last.weight)
             nn.init.zeros_(last.bias)
+        nn.init.xavier_uniform_(self.history_item_emb.weight)
+        nn.init.xavier_uniform_(self.history_score_proj.weight)
+        nn.init.zeros_(self.history_score_proj.bias)
+        for m in self.sequence_head.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.xavier_uniform_(m.weight)
+                nn.init.zeros_(m.bias)
+        nn.init.zeros_(self.sequence_head[-1].weight)
+        nn.init.zeros_(self.sequence_head[-1].bias)
 
-    def forward_all(self, stu_id, input_exercise, input_knowledge_point, prior_features=None):
+    def forward_all(self, stu_id, input_exercise, input_knowledge_point, prior_features=None, history_sequence=None):
         ncd_logit = self.core.ncd_logit(stu_id, input_exercise, input_knowledge_point)
 
         user_sem = self.user_sem_proj(self.usrprf_embeds[stu_id])
@@ -207,6 +266,8 @@ class NCDNetSem(nn.Module):
         match_logit = ncd_logit + self.semantic_scale * sem_gate * sem_logit
         prior_logit = torch.zeros_like(match_logit)
         item_struct_logit = torch.zeros_like(match_logit)
+        user_struct_logit = torch.zeros_like(match_logit)
+        sequence_logit = torch.zeros_like(match_logit)
         final_logit = match_logit
 
         if self.prior_head is not None and prior_features is not None:
@@ -219,6 +280,27 @@ class NCDNetSem(nn.Module):
             item_struct_logit = self.item_struct_proj(item_struct_input).view(-1)
             final_logit = final_logit + self.item_struct_scale * item_struct_logit
 
+        if self.user_struct_proj is not None and self.user_struct_features is not None:
+            user_struct = self.user_struct_features[stu_id]
+            user_struct_input = torch.cat([user_struct, input_knowledge_point], dim=1)
+            user_struct_logit = self.user_struct_proj(user_struct_input).view(-1)
+            final_logit = final_logit + self.user_struct_scale * user_struct_logit
+
+        if history_sequence is not None:
+            history_items = history_sequence[:, :, 0].long().clamp_min(0).clamp_max(self.item_n_with_padding)
+            history_scores = history_sequence[:, :, 1:2]
+            history_input = torch.cat(
+                [self.history_item_emb(history_items), self.history_score_proj(history_scores)], dim=2
+            )
+            history_output, _ = self.history_gru(history_input)
+            valid = (history_items != self.item_n_with_padding).long()
+            lengths = valid.sum(dim=1).clamp_min(1) - 1
+            batch_index = torch.arange(history_items.shape[0], device=history_items.device)
+            sequence_state = history_output[batch_index, lengths]
+            sequence_feat = torch.cat([sequence_state, input_knowledge_point], dim=1)
+            sequence_logit = self.sequence_head(sequence_feat).view(-1)
+            final_logit = final_logit + self.sequence_scale * sequence_logit
+
         sem_aux_logit = (
             F.cosine_similarity(F.normalize(user_sem, dim=1), F.normalize(item_sem, dim=1), dim=1)
             * self.semantic_aux_logit_scale
@@ -228,21 +310,26 @@ class NCDNetSem(nn.Module):
             "match_logit": match_logit,
             "prior_logit": prior_logit,
             "item_struct_logit": item_struct_logit,
+            "user_struct_logit": user_struct_logit,
+            "sequence_logit": sequence_logit,
             "sem_aux_logit": sem_aux_logit,
             "final_logit": final_logit,
             "match_pred": torch.sigmoid(match_logit),
             "prior_pred": torch.sigmoid(prior_logit),
             "item_struct_pred": torch.sigmoid(item_struct_logit),
+            "user_struct_pred": torch.sigmoid(user_struct_logit),
+            "sequence_pred": torch.sigmoid(sequence_logit),
             "sem_aux_pred": torch.sigmoid(sem_aux_logit),
             "final_pred": torch.sigmoid(final_logit),
         }
 
-    def forward(self, stu_id, input_exercise, input_knowledge_point, pred_mode="final", prior_features=None):
+    def forward(self, stu_id, input_exercise, input_knowledge_point, pred_mode="final", prior_features=None, history_sequence=None):
         out = self.forward_all(
             stu_id,
             input_exercise,
             input_knowledge_point,
             prior_features=prior_features,
+            history_sequence=history_sequence,
         )
         if pred_mode == "match":
             return out["match_pred"]
@@ -280,6 +367,8 @@ class BaseNCDTrainer(CDM):
         aux_sem_weight=0.0,
         aux_prior_weight=0.2,
         aux_item_struct_weight=0.0,
+        aux_user_struct_weight=0.0,
+        rank_weight=0.0,
     ):
         last_time = time.time()
         best_auc = -1.0
@@ -293,17 +382,21 @@ class BaseNCDTrainer(CDM):
             epoch_sem_aux_losses = []
             epoch_prior_aux_losses = []
             epoch_item_struct_aux_losses = []
+            epoch_user_struct_aux_losses = []
             epoch_weight_means = []
 
             for batch_data in tqdm(train_data, "Epoch %s" % epoch_i):
-                if len(batch_data) not in {4, 5, 6}:
+                if len(batch_data) not in {4, 5, 6, 7}:
                     raise ValueError(f"Unsupported batch format with {len(batch_data)} tensors")
                 user_id, item_id, knowledge_emb, y = batch_data[:4]
                 prior_features = None
                 sample_weight = None
+                history_sequence = None
                 for extra in batch_data[4:]:
                     if extra.dim() == 2:
                         prior_features = extra
+                    elif extra.dim() == 3:
+                        history_sequence = extra
                     else:
                         sample_weight = extra
 
@@ -315,14 +408,21 @@ class BaseNCDTrainer(CDM):
                     prior_features = prior_features.to(device, non_blocking=True)
                 if sample_weight is not None:
                     sample_weight = sample_weight.to(device, non_blocking=True)
+                if history_sequence is not None:
+                    history_sequence = history_sequence.to(device, non_blocking=True)
 
                 out = self.ncdm_net.forward_all(
                     user_id,
                     item_id,
                     knowledge_emb,
                     prior_features=prior_features,
+                    history_sequence=history_sequence,
                 )
                 loss = weighted_bce_loss(out["final_pred"], y, instance_weight=sample_weight)
+
+                if rank_weight and rank_weight > 0:
+                    rank_loss = pairwise_rank_loss(out["final_logit"], y)
+                    loss = loss + float(rank_weight) * rank_loss
 
                 if aux_sem_weight and aux_sem_weight > 0:
                     sem_aux = weighted_bce_loss(out["sem_aux_pred"], y, instance_weight=sample_weight)
@@ -338,6 +438,11 @@ class BaseNCDTrainer(CDM):
                     item_struct_aux = weighted_bce_loss(out["item_struct_pred"], y, instance_weight=sample_weight)
                     loss = loss + float(aux_item_struct_weight) * item_struct_aux
                     epoch_item_struct_aux_losses.append(float(item_struct_aux.detach().cpu()))
+
+                if aux_user_struct_weight and aux_user_struct_weight > 0 and "user_struct_pred" in out:
+                    user_struct_aux = weighted_bce_loss(out["user_struct_pred"], y, instance_weight=sample_weight)
+                    loss = loss + float(aux_user_struct_weight) * user_struct_aux
+                    epoch_user_struct_aux_losses.append(float(user_struct_aux.detach().cpu()))
 
                 optimizer.zero_grad()
                 loss.backward()
@@ -359,6 +464,8 @@ class BaseNCDTrainer(CDM):
                 extra_msg += f"prior_aux: {np.mean(epoch_prior_aux_losses):.6f}, "
             if epoch_item_struct_aux_losses:
                 extra_msg += f"item_struct_aux: {np.mean(epoch_item_struct_aux_losses):.6f}, "
+            if epoch_user_struct_aux_losses:
+                extra_msg += f"user_struct_aux: {np.mean(epoch_user_struct_aux_losses):.6f}, "
             self._write_log(
                 f"[Epoch {epoch_i}] loss: {np.mean(epoch_losses):.6f}, "
                 f"{extra_msg}time cost: {(now - last_time):.6f}"
@@ -389,9 +496,12 @@ class BaseNCDTrainer(CDM):
             for batch_data in tqdm(test_data, f"Evaluating[{pred_mode}]"):
                 user_id, item_id, knowledge_emb, y = batch_data[:4]
                 prior_features = None
+                history_sequence = None
                 for extra in batch_data[4:]:
                     if extra.dim() == 2:
                         prior_features = extra
+                    elif extra.dim() == 3:
+                        history_sequence = extra
                 uid.extend(user_id.tolist())
                 iid.extend(item_id.tolist())
 
@@ -400,6 +510,8 @@ class BaseNCDTrainer(CDM):
                 knowledge_emb = knowledge_emb.to(device, non_blocking=True)
                 if prior_features is not None:
                     prior_features = prior_features.to(device, non_blocking=True)
+                if history_sequence is not None:
+                    history_sequence = history_sequence.to(device, non_blocking=True)
 
                 pred = self.ncdm_net(
                     user_id,
@@ -407,6 +519,7 @@ class BaseNCDTrainer(CDM):
                     knowledge_emb,
                     pred_mode=pred_mode,
                     prior_features=prior_features,
+                    history_sequence=history_sequence,
                 )
                 y_pred.extend(pred.detach().cpu().tolist())
                 y_true.extend(y.tolist())
@@ -465,6 +578,10 @@ class NCDSem(BaseNCDTrainer):
         semantic_aux_logit_scale=3.0,
         item_struct_features=None,
         item_struct_scale=0.05,
+        user_struct_features=None,
+        user_struct_scale=0.05,
+        history_length=20,
+        sequence_scale=0.05,
     ):
         super().__init__(log_name, best_model)
         self.ncdm_net = NCDNetSem(
@@ -482,6 +599,10 @@ class NCDSem(BaseNCDTrainer):
             semantic_aux_logit_scale=semantic_aux_logit_scale,
             item_struct_features=item_struct_features,
             item_struct_scale=item_struct_scale,
+            user_struct_features=user_struct_features,
+            user_struct_scale=user_struct_scale,
+            history_length=history_length,
+            sequence_scale=sequence_scale,
         )
 
 

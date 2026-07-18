@@ -5,6 +5,9 @@ DATASET="${DATASET:-xes3g5m}"
 DATA_ROOT="${DATA_ROOT:-data}"
 DATASET_DIR="${DATA_ROOT}/${DATASET}"
 TEACHER_CKPT="${1:-}"
+PYTHON_BIN="${PYTHON_BIN:-/home/szj/.conda/envs/ollama-py310/bin/python}"
+USER_EMB_FILE="${USER_EMB_FILE:-user_emb_struct_pass2.pkl}"
+ITEM_EMB_FILE="${ITEM_EMB_FILE:-item_emb_struct_pass2.pkl}"
 
 if [[ -z "${TEACHER_CKPT}" ]]; then
   echo "Usage: bash run_cf_pipeline.sh <teacher_best_model.pt>"
@@ -12,21 +15,26 @@ if [[ -z "${TEACHER_CKPT}" ]]; then
   exit 1
 fi
 
-conda run -n ollama-py310 python cf/generate_cf_negatives.py \
+[[ -x "${PYTHON_BIN}" ]] || {
+  echo "Python executable not found: ${PYTHON_BIN}" >&2
+  exit 1
+}
+
+"${PYTHON_BIN}" cf/generate_cf_negatives.py \
   --dataset-dir "${DATASET_DIR}" \
   --output-cf cf_candidates.csv \
   --output-train train_cf_candidates.csv \
   --summary-output cf_candidates_summary.json
 
-PYTHONPATH=. conda run -n ollama-py310 python cf/predict_pairs.py \
+PYTHONPATH=. "${PYTHON_BIN}" cf/predict_pairs.py \
   --dataset "${DATASET}" \
   --data-root "${DATA_ROOT}" \
   --input "${DATASET_DIR}/cf_candidates.csv" \
   --output "${DATASET_DIR}/cf_candidates_pred.csv" \
   --checkpoint "${TEACHER_CKPT}" \
   --train-file train.csv \
-  --user-emb-file user_emb.pkl \
-  --item-emb-file item_emb.pkl \
+  --user-emb-file "${USER_EMB_FILE}" \
+  --item-emb-file "${ITEM_EMB_FILE}" \
   --batch-size 1024 \
   --gpu cuda \
   --semantic-scale 0.02 \
@@ -36,7 +44,7 @@ PYTHONPATH=. conda run -n ollama-py310 python cf/predict_pairs.py \
   --stat-smoothing 5.0 \
   --pred-mode final
 
-conda run -n ollama-py310 python cf/filter_cf_by_teacher.py \
+"${PYTHON_BIN}" cf/filter_cf_by_teacher.py \
   --dataset-dir "${DATASET_DIR}" \
   --candidate-pred "${DATASET_DIR}/cf_candidates_pred.csv" \
   --output-cf cf_negative_filtered.csv \
